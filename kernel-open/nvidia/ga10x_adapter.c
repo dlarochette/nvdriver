@@ -36,6 +36,31 @@ static bool gsp_route_trace;
 module_param(gsp_route_trace, bool, 0644);
 MODULE_PARM_DESC(gsp_route_trace, "Log GA10x GSP-RM routing: controls, mirrored allocs and frees (default: 0)");
 
+static int display_instmem = -1;
+module_param(display_instmem, int, 0444);
+MODULE_PARM_DESC(display_instmem, "Program display instance memory at first open: -1 = auto (skip when ACPI reports no display outputs and the GPU is not primary, default), 0 = skip, 1 = always");
+
+/* `_DOD` as last read for GSP_SET_SYSTEM_INFO: 0xffff means the method is absent. */
+static u32 nv_rs_dod_status = 0xffffu;
+static u32 nv_rs_dod_len;
+static bool nv_rs_gpu_primary;
+
+int nv_rs_ga10x_display_instmem(void);
+int nv_rs_ga10x_display_instmem(void)
+{
+    if (display_instmem >= 0)
+        return display_instmem;
+    /*
+     * A dGPU that ACPI does not list a single output for, and that is not the primary display
+     * GPU, has nothing for its display engine to scan out. Programming display instance memory
+     * there wedges GSP-RM on AD107GLM (RTX 500 Ada Laptop): the control never returns and every
+     * later RM control times out, so NVML cannot open the device.
+     */
+    if (!nv_rs_gpu_primary && (nv_rs_dod_status == 0xffffu || nv_rs_dod_len == 0))
+        return 0;
+    return 1;
+}
+
 bool nv_rs_ga10x_gsp_enabled(void);
 bool nv_rs_ga10x_gsp_enabled(void)
 {
@@ -264,6 +289,9 @@ void nv_rs_ga10x_fill_acpi_sysinfo(struct nv_rs_pci *pci, u8 *sysinfo, u32 len)
 
     primary = nv_rs_ga10x_is_primary(pdev) ? 1u : 0u;
     sysinfo[0x380] = primary;
+    nv_rs_gpu_primary = primary != 0u;
+    nv_rs_dod_status = 0xffffu;
+    nv_rs_dod_len = 0;
 
 #if defined(CONFIG_ACPI) && defined(CONFIG_X86)
     {
@@ -318,6 +346,8 @@ void nv_rs_ga10x_fill_acpi_sysinfo(struct nv_rs_pci *pci, u8 *sysinfo, u32 len)
             }
             memcpy(sysinfo + 0x0a4, &dod_status, sizeof(dod_status));
             memcpy(sysinfo + 0x0a8, &dod_len, sizeof(dod_len));
+            nv_rs_dod_status = dod_status;
+            nv_rs_dod_len = dod_len;
 
             /* jtMethodData at 0x0ec: { status(4), jtCaps(4), jtRevId(2), bSBIOSCaps(1) } */
             in_buf = 0;

@@ -26,6 +26,7 @@ unsafe extern "C" {
     fn nv_rs_pci_gpu_id(pci: *mut c_void) -> u32;
     fn nv_rs_pci_dsn(pci: *mut c_void) -> u64;
     fn nv_rs_ga10x_pci_info(pci: *mut c_void, info: *mut PciInfo) -> i32;
+    fn nv_rs_ga10x_display_instmem() -> i32;
     fn nv_rs_runtime_park(pci: *mut c_void);
     fn nv_rs_rm_api_lock();
     fn nv_rs_rm_api_unlock();
@@ -1094,7 +1095,23 @@ impl Ga10xGpu {
         self.device_info()?;
         // Allocate 64 KiB Display Instance Memory in VRAM (`instmemGetSize_v03_00`) and register
         // with GSP-RM via `NV2080_CTRL_CMD_INTERNAL_DISPLAY_WRITE_INST_MEM` (`0x2080_0a49`, 24 B).
-        if let Some(pa) = self.mem.alloc(0x1_0000, 0x1_0000) {
+        //
+        // Skipped on a headless offload GPU (ACPI `_DOD` absent and not the primary display GPU):
+        // on AD107GLM (RTX 500 Ada Laptop) GSP-RM 580.178.04 never answers this control and then
+        // stops serving every later RM control, so NVML cannot open the device at all. The
+        // display engine has nothing to scan out there, and the routing code programs instance
+        // memory per display client when one appears. `display_instmem=1` forces the old
+        // behaviour, `0` always skips.
+        if unsafe { nv_rs_ga10x_display_instmem() } == 0 {
+            ga10x_gsp::note(
+                self.pci,
+                b"display instmem: skipped (headless offload GPU, display_instmem=auto)\0",
+                0,
+                0,
+                0,
+                0,
+            );
+        } else if let Some(pa) = self.mem.alloc(0x1_0000, 0x1_0000) {
             let _ = self.mem.fill(pa, 0, 0x1_0000);
             let _ = self.mem.fb_flush();
             let mut p = [0u8; 24];
